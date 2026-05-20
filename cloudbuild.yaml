@@ -1,0 +1,104 @@
+substitutions:
+  _REGION: us-central1
+  _AGENT_DISPLAY_NAME: greeting-agent
+  _STAGING_BUCKET: gs://$PROJECT_ID-agent-staging
+  _AR_REPO: ar-agents
+
+steps:
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    id: create-staging-bucket
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        gcloud storage buckets create $_STAGING_BUCKET \
+          --project=$PROJECT_ID \
+          --location=$_REGION \
+          --uniform-bucket-level-access 2>&1 || echo "Bucket đã tồn tại, tiếp tục."
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    id: create-ar-repo
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        gcloud artifacts repositories create $_AR_REPO \
+          --repository-format=python \
+          --location=$_REGION \
+          --project=$PROJECT_ID \
+          --description="Python packages for AI agents" 2>&1 || echo "Repository đã tồn tại, tiếp tục."
+
+  - name: ghcr.io/astral-sh/uv:python3.11-bookworm
+    id: build-package
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        # Version tự động theo timestamp để tránh xung đột trên AR
+        VERSION="0.1.$(date +%Y%m%d%H%M%S)"
+        echo "$$VERSION" > /workspace/package_version.txt
+        sed -i "s/^version = .*/version = \"$$VERSION\"/" pyproject.toml
+        uv build --out-dir /workspace/dist/
+        echo "=== Built version $$VERSION ==="
+        ls -la /workspace/dist/
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    id: push-to-ar
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        pip install --break-system-packages twine --quiet
+        echo "=== Pushing to https://$_REGION-python.pkg.dev/$PROJECT_ID/$_AR_REPO/ ==="
+        TWINE_USERNAME=oauth2accesstoken \
+        TWINE_PASSWORD="$(gcloud auth print-access-token)" \
+        twine upload \
+          --repository-url "https://$_REGION-python.pkg.dev/$PROJECT_ID/$_AR_REPO/" \
+          /workspace/dist/*
+        echo "=== Push thành công ==="
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    id: download-from-ar
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        PACKAGE_VERSION=$(cat /workspace/package_version.txt)
+        echo "=== Downloading greeting-agents==$$PACKAGE_VERSION from AR ==="
+        mkdir -p /workspace/packages
+        pip download \
+          --index-url "https://oauth2accesstoken:$(gcloud auth print-access-token)@$_REGION-python.pkg.dev/$PROJECT_ID/$_AR_REPO/simple/" \
+          --no-deps \
+          --dest /workspace/packages \
+          "greeting-agents==$$PACKAGE_VERSION"
+        echo "=== Download thành công ==="
+        ls -la /workspace/packages/
+
+  - name: python:3.11-slim
+    id: deploy
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -e
+        pip install -r requirements.txt --quiet
+
+        # Extract wheel từ AR → lấy agent.py để exec() trong deploy.py
+        python3 -c "import zipfile,glob,pathlib; pathlib.Path('/workspace/agents_extracted').mkdir(parents=True,exist_ok=True); [zipfile.ZipFile(w).extractall('/workspace/agents_extracted') or print('Extracted:',w) for w in glob.glob('/workspace/packages/*.whl')]"
+
+        python deploy.py
+    env:
+      - PROJECT_ID=$PROJECT_ID
+      - REGION=$_REGION
+      - AGENT_DISPLAY_NAME=$_AGENT_DISPLAY_NAME
+      - STAGING_BUCKET=$_STAGING_BUCKET
+      - AGENTS_EXTRACTED_DIR=/workspace/agents_extracted
+      - GOOGLE_GENAI_USE_VERTEXAI=1
+
+timeout: 1800s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
