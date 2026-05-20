@@ -1,7 +1,6 @@
 substitutions:
   _REGION: us-central1
   _AGENT_DISPLAY_NAME: greeting-agent
-  _STAGING_BUCKET: gs://$PROJECT_ID-agent-staging
   _AR_REPO: ar-agents
 
 steps:
@@ -11,7 +10,7 @@ steps:
     args:
       - -c
       - |
-        gcloud storage buckets create $_STAGING_BUCKET \
+        gcloud storage buckets create gs://$PROJECT_ID-agent-staging \
           --project=$PROJECT_ID \
           --location=$_REGION \
           --uniform-bucket-level-access 2>&1 || echo "Bucket đã tồn tại, tiếp tục."
@@ -94,7 +93,7 @@ steps:
       - PROJECT_ID=$PROJECT_ID
       - REGION=$_REGION
       - AGENT_DISPLAY_NAME=$_AGENT_DISPLAY_NAME
-      - STAGING_BUCKET=$_STAGING_BUCKET
+      - STAGING_BUCKET=gs://$PROJECT_ID-agent-staging
       - AGENTS_EXTRACTED_DIR=/workspace/agents_extracted
       - GOOGLE_GENAI_USE_VERTEXAI=1
 
